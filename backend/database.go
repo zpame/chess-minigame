@@ -19,12 +19,22 @@ import (
 var (
 	db             *sql.DB
 	activeGameID   int
+	activeGameMode = "self"
 	gameStateMutex sync.Mutex
 )
 
 type squarePosition struct {
 	Row    int `json:"row"`
 	Column int `json:"column"`
+}
+
+type gameStateResponse struct {
+	Board       [8][8]string    `json:"board"`
+	CurrentTurn string          `json:"currentTurn"`
+	Mode        string          `json:"mode"`
+	Status      string          `json:"status"`
+	InCheck     bool            `json:"inCheck"`
+	CheckedKing *squarePosition `json:"checkedKing,omitempty"`
 }
 
 func initDatabase() error {
@@ -47,16 +57,45 @@ func initDatabase() error {
 	return nil
 }
 
+func ensureGameColumns() error {
+	_, err := db.Exec(`
+		ALTER TABLE games
+			ADD COLUMN IF NOT EXISTS game_mode VARCHAR(10) NOT NULL DEFAULT 'self',
+			ADD COLUMN IF NOT EXISTS last_move_from_row INTEGER,
+			ADD COLUMN IF NOT EXISTS last_move_from_column INTEGER,
+			ADD COLUMN IF NOT EXISTS last_move_to_row INTEGER,
+			ADD COLUMN IF NOT EXISTS last_move_to_column INTEGER
+	`)
+	if err != nil {
+		return fmt.Errorf("ensure game state columns: %w", err)
+	}
+	return nil
+}
+
 func loadOrCreateGame() error {
 	var boardJSON string
 	var currentTurn string
+	var gameMode string
+	var lastMoveValues [4]sql.NullInt64
 	err := db.QueryRow(
-		"SELECT id, array_to_json(board)::text, current_turn FROM games ORDER BY id DESC LIMIT 1",
-	).Scan(&activeGameID, &boardJSON, &currentTurn)
+		`SELECT id, array_to_json(board)::text, current_turn, game_mode,
+			last_move_from_row, last_move_from_column, last_move_to_row, last_move_to_column
+		FROM games ORDER BY id DESC LIMIT 1`,
+	).Scan(
+		&activeGameID,
+		&boardJSON,
+		&currentTurn,
+		&gameMode,
+		&lastMoveValues[0],
+		&lastMoveValues[1],
+		&lastMoveValues[2],
+		&lastMoveValues[3],
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		game.InitializeGame()
+		activeGameMode = "self"
 		board := game.GetBoardForStorageInDatabase()
-		id, err := insertGame(board, string(game.GetCurrentTurn()))
+		id, err := insertGame(board, string(game.GetCurrentTurn()), activeGameMode)
 		if err != nil {
 			return err
 		}
@@ -71,20 +110,52 @@ func loadOrCreateGame() error {
 	if err != nil {
 		return fmt.Errorf("decode latest game board: %w", err)
 	}
-	return restoreGame(board, currentTurn)
+
+	activeGameMode = strings.ToLower(strings.TrimSpace(gameMode))
+	if !isValidGameMode(activeGameMode) {
+		return fmt.Errorf("unknown game mode %q", gameMode)
+	}
+
+	var lastMove *game.Move
+	validCount := 0
+	for _, value := range lastMoveValues {
+		if value.Valid {
+			validCount++
+		}
+	}
+	if validCount != 0 && validCount != len(lastMoveValues) {
+		return errors.New("saved last move has incomplete coordinates")
+	}
+	if validCount == len(lastMoveValues) {
+		lastMove = &game.Move{
+			FromRow:    int(lastMoveValues[0].Int64),
+			FromColumn: int(lastMoveValues[1].Int64),
+			ToRow:      int(lastMoveValues[2].Int64),
+			ToColumn:   int(lastMoveValues[3].Int64),
+		}
+		if !game.ValidateSquare(lastMove.FromRow, lastMove.FromColumn) ||
+			!game.ValidateSquare(lastMove.ToRow, lastMove.ToColumn) {
+			return errors.New("saved last move contains invalid coordinates")
+		}
+	}
+	return restoreGame(board, currentTurn, lastMove)
 }
 
-func insertGame(board [8][8]string, currentTurn string) (int, error) {
+func isValidGameMode(mode string) bool {
+	return mode == "self" || mode == "cpu"
+}
+
+func insertGame(board [8][8]string, currentTurn, gameMode string) (int, error) {
 	boardExpression, args := boardArrayExpression(board)
-	args = append(args, currentTurn)
+	args = append(args, currentTurn, gameMode)
 
 	query := fmt.Sprintf(
-		"INSERT INTO games (board, current_turn) VALUES (%s::text[][], $65) RETURNING id",
+		"INSERT INTO games (board, current_turn, game_mode) VALUES (%s::text[][], $65, $66) RETURNING id",
 		boardExpression,
 	)
 	var id int
 	if err := db.QueryRow(query, args...).Scan(&id); err != nil {
-		return 0, fmt.Errorf("create initial game: %w", err)
+		return 0, fmt.Errorf("create game: %w", err)
 	}
 	return id, nil
 }
@@ -134,7 +205,7 @@ func decodeBoard(boardJSON string) ([8][8]string, error) {
 	return board, nil
 }
 
-func restoreGame(board [8][8]string, currentTurn string) error {
+func restoreGame(board [8][8]string, currentTurn string, lastMove *game.Move) error {
 	game.InitializeGame()
 	for row := 0; row < 8; row++ {
 		for column := 0; column < 8; column++ {
@@ -153,13 +224,15 @@ func restoreGame(board [8][8]string, currentTurn string) error {
 
 	switch strings.ToLower(currentTurn) {
 	case "white":
-		return nil
 	case "black":
 		game.ChangeTurn()
-		return nil
 	default:
 		return fmt.Errorf("unknown current turn %q", currentTurn)
 	}
+	if lastMove != nil {
+		game.SetLastMove(*lastMove)
+	}
+	return nil
 }
 
 func parsePiece(storedPiece string) (*game.Piece, error) {
@@ -201,10 +274,24 @@ func parsePiece(storedPiece string) (*game.Piece, error) {
 
 func saveActiveBoard(board [8][8]string, currentTurn game.Color) error {
 	boardExpression, args := boardArrayExpression(board)
-	args = append(args, string(currentTurn), activeGameID)
+	var lastMoveValues [4]interface{}
+	if lastMove, exists := game.GetLastMove(); exists {
+		lastMoveValues = [4]interface{}{
+			lastMove.FromRow,
+			lastMove.FromColumn,
+			lastMove.ToRow,
+			lastMove.ToColumn,
+		}
+	}
+	args = append(args, string(currentTurn), activeGameMode, game.GetGameStatus())
+	args = append(args, lastMoveValues[:]...)
+	args = append(args, activeGameID)
 
 	query := fmt.Sprintf(
-		"UPDATE games SET board = %s::text[][], current_turn = $65, updated_at = CURRENT_TIMESTAMP WHERE id = $66",
+		`UPDATE games SET board = %s::text[][], current_turn = $65, game_mode = $66,
+			status = $67, last_move_from_row = $68, last_move_from_column = $69,
+			last_move_to_row = $70, last_move_to_column = $71,
+			updated_at = CURRENT_TIMESTAMP WHERE id = $72`,
 		boardExpression,
 	)
 	result, err := db.Exec(query, args...)
@@ -248,10 +335,7 @@ func GetBoardHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(board); err != nil {
-		log.Printf("write board response: %v", err)
-	}
+	writeGameState(w, board)
 }
 
 func GetAvailableMovesHandler(w http.ResponseWriter, r *http.Request) {
@@ -266,6 +350,14 @@ func GetAvailableMovesHandler(w http.ResponseWriter, r *http.Request) {
 	defer gameStateMutex.Unlock()
 
 	moves := make([]squarePosition, 0)
+	if game.GetGameStatus() != "ongoing" ||
+		activeGameMode == "cpu" && game.GetCurrentTurn() == game.Black {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(moves); err != nil {
+			log.Printf("write available moves response: %v", err)
+		}
+		return
+	}
 	for toRow := 0; toRow < 8; toRow++ {
 		for toColumn := 0; toColumn < 8; toColumn++ {
 			move := game.Move{
@@ -288,10 +380,11 @@ func GetAvailableMovesHandler(w http.ResponseWriter, r *http.Request) {
 
 func MoveHandler(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		FromRow    int `json:"fromRow"`
-		FromColumn int `json:"fromColumn"`
-		ToRow      int `json:"toRow"`
-		ToColumn   int `json:"toColumn"`
+		FromRow    int    `json:"fromRow"`
+		FromColumn int    `json:"fromColumn"`
+		ToRow      int    `json:"toRow"`
+		ToColumn   int    `json:"toColumn"`
+		Promotion  string `json:"promotion"`
 	}
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -300,11 +393,18 @@ func MoveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	promotion, err := parsePromotion(request.Promotion)
+	if err != nil {
+		http.Error(w, "promotion must be queen, rook, bishop, or knight", http.StatusBadRequest)
+		return
+	}
+
 	move := game.Move{
 		FromRow:    request.FromRow,
 		FromColumn: request.FromColumn,
 		ToRow:      request.ToRow,
 		ToColumn:   request.ToColumn,
+		Promotion:  promotion,
 	}
 
 	gameStateMutex.Lock()
@@ -312,6 +412,15 @@ func MoveHandler(w http.ResponseWriter, r *http.Request) {
 
 	previousBoard := game.GetBoardForStorageInDatabase()
 	previousTurn := game.GetCurrentTurn()
+	previousLastMove, hadPreviousLastMove := game.GetLastMove()
+	if game.GetGameStatus() != "ongoing" {
+		http.Error(w, "game is over", http.StatusConflict)
+		return
+	}
+	if activeGameMode == "cpu" && previousTurn != game.White {
+		http.Error(w, "waiting for cpu move", http.StatusBadRequest)
+		return
+	}
 	if !game.MovePiece(move) {
 		http.Error(w, "illegal move", http.StatusBadRequest)
 		return
@@ -320,7 +429,11 @@ func MoveHandler(w http.ResponseWriter, r *http.Request) {
 	board := game.GetBoardForStorageInDatabase()
 	currentTurn := game.GetCurrentTurn()
 	if err := saveActiveBoard(board, currentTurn); err != nil {
-		if restoreErr := restoreGame(previousBoard, string(previousTurn)); restoreErr != nil {
+		var previousMove *game.Move
+		if hadPreviousLastMove {
+			previousMove = &previousLastMove
+		}
+		if restoreErr := restoreGame(previousBoard, string(previousTurn), previousMove); restoreErr != nil {
 			log.Printf("restore game after failed save: %v", restoreErr)
 		}
 		log.Printf("save move to postgres: %v", err)
@@ -328,8 +441,127 @@ func MoveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(board); err != nil {
-		log.Printf("write move response: %v", err)
+	writeGameState(w, board)
+}
+
+func writeGameState(w http.ResponseWriter, board [8][8]string) {
+	inCheck := game.IsKingInCheck(game.GetCurrentTurn())
+	var checkedKing *squarePosition
+	if inCheck {
+		if row, column, exists := game.GetKingPosition(game.GetCurrentTurn()); exists {
+			checkedKing = &squarePosition{Row: row, Column: column}
+		}
 	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(gameStateResponse{
+		Board:       board,
+		CurrentTurn: strings.ToLower(string(game.GetCurrentTurn())),
+		Mode:        activeGameMode,
+		Status:      game.GetGameStatus(),
+		InCheck:     inCheck,
+		CheckedKing: checkedKing,
+	}); err != nil {
+		log.Printf("write game state response: %v", err)
+	}
+}
+
+func parsePromotion(promotion string) (game.PieceType, error) {
+	switch strings.ToLower(strings.TrimSpace(promotion)) {
+	case "":
+		return "", nil
+	case "queen":
+		return game.Queen, nil
+	case "rook":
+		return game.Rook, nil
+	case "bishop":
+		return game.Bishop, nil
+	case "knight":
+		return game.Knight, nil
+	default:
+		return "", fmt.Errorf("invalid promotion piece %q", promotion)
+	}
+}
+
+func NewGameHandler(w http.ResponseWriter, r *http.Request) {
+	var request struct {
+		Mode string `json:"mode"`
+	}
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&request); err != nil {
+		http.Error(w, "invalid new-game request", http.StatusBadRequest)
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(request.Mode))
+	if !isValidGameMode(mode) {
+		http.Error(w, "mode must be self or cpu", http.StatusBadRequest)
+		return
+	}
+
+	gameStateMutex.Lock()
+	defer gameStateMutex.Unlock()
+
+	previousBoard := game.GetBoardForStorageInDatabase()
+	previousTurn := game.GetCurrentTurn()
+	previousLastMove, hadPreviousLastMove := game.GetLastMove()
+	previousMode := activeGameMode
+
+	game.InitializeGame()
+	board := game.GetBoardForStorageInDatabase()
+	id, err := insertGame(board, string(game.GetCurrentTurn()), mode)
+	if err != nil {
+		var previousMove *game.Move
+		if hadPreviousLastMove {
+			previousMove = &previousLastMove
+		}
+		if restoreErr := restoreGame(previousBoard, string(previousTurn), previousMove); restoreErr != nil {
+			log.Printf("restore game after failed new-game request: %v", restoreErr)
+		}
+		activeGameMode = previousMode
+		log.Printf("create new game: %v", err)
+		http.Error(w, "failed to create new game", http.StatusInternalServerError)
+		return
+	}
+
+	activeGameID = id
+	activeGameMode = mode
+	writeGameState(w, board)
+}
+
+func CPUMoveHandler(w http.ResponseWriter, r *http.Request) {
+	gameStateMutex.Lock()
+	defer gameStateMutex.Unlock()
+
+	if activeGameMode != "cpu" ||
+		game.GetCurrentTurn() != game.Black ||
+		game.GetGameStatus() != "ongoing" {
+		http.Error(w, "cpu is not expected to move", http.StatusBadRequest)
+		return
+	}
+
+	previousBoard := game.GetBoardForStorageInDatabase()
+	previousTurn := game.GetCurrentTurn()
+	previousLastMove, hadPreviousLastMove := game.GetLastMove()
+	if _, ok := game.MakeRandomMove(); !ok {
+		http.Error(w, "cpu has no legal moves", http.StatusConflict)
+		return
+	}
+
+	board := game.GetBoardForStorageInDatabase()
+	if err := saveActiveBoard(board, game.GetCurrentTurn()); err != nil {
+		var previousMove *game.Move
+		if hadPreviousLastMove {
+			previousMove = &previousLastMove
+		}
+		if restoreErr := restoreGame(previousBoard, string(previousTurn), previousMove); restoreErr != nil {
+			log.Printf("restore game after failed cpu move save: %v", restoreErr)
+		}
+		log.Printf("save cpu move to postgres: %v", err)
+		http.Error(w, "failed to save cpu move", http.StatusInternalServerError)
+		return
+	}
+
+	writeGameState(w, board)
 }

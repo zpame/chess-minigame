@@ -2,7 +2,12 @@ CREATE TABLE games (
     id SERIAL PRIMARY KEY,
     board TEXT[][] NOT NULL,
     current_turn VARCHAR(10) NOT NULL DEFAULT 'white',
+    game_mode VARCHAR(10) NOT NULL DEFAULT 'self',
     status VARCHAR(20) NOT NULL DEFAULT 'ongoing',
+    last_move_from_row INTEGER,
+    last_move_from_column INTEGER,
+    last_move_to_row INTEGER,
+    last_move_to_column INTEGER,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

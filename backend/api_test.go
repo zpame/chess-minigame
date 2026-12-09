@@ -32,6 +32,62 @@ func TestGetAvailableMovesHandler(t *testing.T) {
 	}
 }
 
+func TestWriteGameStateSerializesLowercaseTurn(t *testing.T) {
+	game.InitializeGame()
+	response := httptest.NewRecorder()
+
+	writeGameState(response, game.GetBoardForStorageInDatabase())
+
+	var state gameStateResponse
+	if err := json.NewDecoder(response.Body).Decode(&state); err != nil {
+		t.Fatalf("decode game state: %v", err)
+	}
+	if state.CurrentTurn != "white" {
+		t.Fatalf("currentTurn = %q, want %q", state.CurrentTurn, "white")
+	}
+	if state.Status != "ongoing" || state.InCheck {
+		t.Fatalf("starting game state = status %q, inCheck %t; want ongoing and not in check", state.Status, state.InCheck)
+	}
+}
+
+func TestWriteGameStateIncludesCheckedKingAndCheckmate(t *testing.T) {
+	game.InitializeGame()
+	for row := 0; row < 8; row++ {
+		for column := 0; column < 8; column++ {
+			game.SetPiece(row, column, nil)
+		}
+	}
+	game.SetPiece(0, 7, &game.Piece{Type: game.King, Color: game.Black})
+	game.SetPiece(1, 6, &game.Piece{Type: game.Queen, Color: game.White})
+	game.SetPiece(2, 5, &game.Piece{Type: game.King, Color: game.White})
+	game.ChangeTurn()
+	response := httptest.NewRecorder()
+
+	writeGameState(response, game.GetBoardForStorageInDatabase())
+
+	var state gameStateResponse
+	if err := json.NewDecoder(response.Body).Decode(&state); err != nil {
+		t.Fatalf("decode game state: %v", err)
+	}
+	if state.Status != "checkmate" || !state.InCheck {
+		t.Fatalf("game state = status %q, inCheck %t; want checkmate and in check", state.Status, state.InCheck)
+	}
+	if state.CheckedKing == nil || *state.CheckedKing != (squarePosition{Row: 0, Column: 7}) {
+		t.Fatalf("checked king = %#v, want square (0, 7)", state.CheckedKing)
+	}
+}
+
+func TestParsePromotionAllowsOnlyNonKingPieces(t *testing.T) {
+	for _, name := range []string{"queen", "rook", "bishop", "knight"} {
+		if _, err := parsePromotion(name); err != nil {
+			t.Errorf("parsePromotion(%q) error = %v", name, err)
+		}
+	}
+	if _, err := parsePromotion("king"); err == nil {
+		t.Error("parsePromotion(\"king\") succeeded, want error")
+	}
+}
+
 func TestGetAvailableMovesHandlerRejectsWrongTurn(t *testing.T) {
 	game.InitializeGame()
 
@@ -74,5 +130,32 @@ func TestMoveHandlerLeavesIllegalMoveUnchanged(t *testing.T) {
 	}
 	if game.GetCurrentTurn() != game.White {
 		t.Fatalf("current turn = %q after illegal move, want %q", game.GetCurrentTurn(), game.White)
+	}
+}
+
+func TestMoveHandlerBlocksHumanMoveDuringCpuTurn(t *testing.T) {
+	game.InitializeGame()
+	game.ChangeTurn()
+	activeGameMode = "cpu"
+	t.Cleanup(func() {
+		activeGameMode = "self"
+	})
+
+	request := httptest.NewRequest(
+		"POST",
+		"/api/move",
+		strings.NewReader(`{"fromRow":1,"fromColumn":0,"toRow":2,"toColumn":0}`),
+	)
+	response := httptest.NewRecorder()
+	MoveHandler(response, request)
+
+	if response.Code != 400 {
+		t.Fatalf("MoveHandler() status = %d, want 400 while CPU is to move", response.Code)
+	}
+	if game.GetPiece(1, 0) == nil || game.GetPiece(1, 0).Type != game.Pawn {
+		t.Fatal("blocked human move changed the source square")
+	}
+	if game.GetCurrentTurn() != game.Black {
+		t.Fatalf("current turn = %q after blocked move, want %q", game.GetCurrentTurn(), game.Black)
 	}
 }
