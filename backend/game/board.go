@@ -22,3 +22,36 @@ func InitializeBoard() {
 		board[6][col] = &Piece{Type: Pawn, Color: White}
 	}
 }
+
+func ValidateSquare(row, col int) bool {
+	return row >= 0 && row < 8 && col >= 0 && col < 8
+}
+
+// Gets the piece at the specified row and column.
+// Returns nil if the square is invalid or empty.
+func GetPiece(row, col int) *Piece {
+	if !ValidateSquare(row, col) {
+		return nil
+	}
+	return board[row][col]
+}
+
+// Sets the piece at the specified row and column.
+// Returns false if the square is invalid; a nil piece clears the square.
+func SetPiece(row, col int, piece *Piece) bool {
+	if ValidateSquare(row, col) {
+		board[row][col] = piece
+		return true
+	}
+	return false
+}
+
+// Check if a square is empty. This logic is helpful for determining valid moves and captures.
+// Returns false if the square is invalid.
+func IsSquareEmpty(row, col int) bool {
+	return ValidateSquare(row, col) && board[row][col] == nil
+}
+
+func GetBoard() [8][8]*Piece {
+	return board
+}
