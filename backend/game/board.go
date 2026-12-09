@@ -10,12 +10,11 @@ var board [8][8]*Piece
 func InitializeBoard() {
 	board = [8][8]*Piece{}
 
-	whiteBackRank := [8]PieceType{Rook, Knight, Bishop, Queen, King, Bishop, Knight, Rook}
-	blackBackRank := [8]PieceType{Rook, Knight, Bishop, King, Queen, Bishop, Knight, Rook}
+	backRank := [8]PieceType{Rook, Knight, Bishop, Queen, King, Bishop, Knight, Rook}
 
 	for col := 0; col < 8; col++ {
-		board[0][col] = &Piece{Type: blackBackRank[col], Color: Black}
-		board[7][col] = &Piece{Type: whiteBackRank[col], Color: White}
+		board[0][col] = &Piece{Type: backRank[col], Color: Black}
+		board[7][col] = &Piece{Type: backRank[col], Color: White}
 	}
 
 	for col := 0; col < 8; col++ {
