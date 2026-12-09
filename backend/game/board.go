@@ -55,3 +55,20 @@ func IsSquareEmpty(row, col int) bool {
 func GetBoard() [8][8]*Piece {
 	return board
 }
+
+func GetBoardForStorageInDatabase() [8][8]string {
+	var storageBoard [8][8]string
+
+	for row := 0; row < 8; row++ {
+		for col := 0; col < 8; col++ {
+			if !IsSquareEmpty(row, col) {
+				piece := GetPiece(row, col)
+
+				storageBoard[row][col] =
+					string(piece.Color) + "_" + string(piece.Type)
+			}
+		}
+	}
+
+	return storageBoard
+}
