@@ -41,15 +41,15 @@ func ValidateMove(move Move) bool {
 	case Pawn:
 		return ValidatePawnMove(move, piece)
 	case Rook:
-		// Implement rook movement logic here
+		return ValidateRookMove(move)
 	case Knight:
-		// Implement knight movement logic here
+		return ValidateKnightMove(move)
 	case Bishop:
-		// Implement bishop movement logic here
+		return ValidateBishopMove(move)
 	case Queen:
-		// Implement queen movement logic here
+		return ValidateQueenMove(move)
 	case King:
-		// Implement king movement logic here
+		return ValidateKingMove(move)
 	}
 
 	return false
@@ -93,6 +93,99 @@ func ValidatePawnMove(move Move, piece *Piece) bool {
 	}
 
 	return false
+}
+
+func ValidateRookMove(move Move) bool {
+	if !ValidateSquare(move.FromRow, move.FromColumn) ||
+		!ValidateSquare(move.ToRow, move.ToColumn) {
+		return false
+	}
+
+	if move.FromRow == move.ToRow && move.FromColumn == move.ToColumn {
+		return false
+	}
+
+	if move.FromRow != move.ToRow && move.FromColumn != move.ToColumn {
+		return false
+	}
+
+	return isPathClear(move)
+}
+
+func ValidateKnightMove(move Move) bool {
+	if !ValidateSquare(move.FromRow, move.FromColumn) ||
+		!ValidateSquare(move.ToRow, move.ToColumn) {
+		return false
+	}
+
+	rowDifference := absInt(move.ToRow - move.FromRow)
+	columnDifference := absInt(move.ToColumn - move.FromColumn)
+
+	return rowDifference == 2 && columnDifference == 1 ||
+		rowDifference == 1 && columnDifference == 2
+}
+
+func ValidateBishopMove(move Move) bool {
+	if !ValidateSquare(move.FromRow, move.FromColumn) ||
+		!ValidateSquare(move.ToRow, move.ToColumn) {
+		return false
+	}
+
+	rowDifference := absInt(move.ToRow - move.FromRow)
+	columnDifference := absInt(move.ToColumn - move.FromColumn)
+
+	return rowDifference != 0 && rowDifference == columnDifference && isPathClear(move)
+}
+
+func ValidateQueenMove(move Move) bool {
+	return ValidateRookMove(move) || ValidateBishopMove(move)
+}
+
+func ValidateKingMove(move Move) bool {
+	if !ValidateSquare(move.FromRow, move.FromColumn) ||
+		!ValidateSquare(move.ToRow, move.ToColumn) {
+		return false
+	}
+
+	rowDifference := absInt(move.ToRow - move.FromRow)
+	columnDifference := absInt(move.ToColumn - move.FromColumn)
+
+	return (rowDifference != 0 || columnDifference != 0) &&
+		rowDifference <= 1 && columnDifference <= 1
+}
+
+func isPathClear(move Move) bool {
+	rowStep := stepToward(move.FromRow, move.ToRow)
+	columnStep := stepToward(move.FromColumn, move.ToColumn)
+	row := move.FromRow + rowStep
+	column := move.FromColumn + columnStep
+
+	for row != move.ToRow || column != move.ToColumn {
+		if !IsSquareEmpty(row, column) {
+			return false
+		}
+		row += rowStep
+		column += columnStep
+	}
+
+	return true
+}
+
+func stepToward(from, to int) int {
+	if to > from {
+		return 1
+	}
+	if to < from {
+		return -1
+	}
+	return 0
+}
+
+func absInt(value int) int {
+	if value < 0 {
+		return -value
+	}
+	return value
 }
 
 func MovePiece(move Move) bool {
