@@ -64,7 +64,11 @@ func ensureGameColumns() error {
 			ADD COLUMN IF NOT EXISTS last_move_from_row INTEGER,
 			ADD COLUMN IF NOT EXISTS last_move_from_column INTEGER,
 			ADD COLUMN IF NOT EXISTS last_move_to_row INTEGER,
-			ADD COLUMN IF NOT EXISTS last_move_to_column INTEGER
+			ADD COLUMN IF NOT EXISTS last_move_to_column INTEGER,
+			ADD COLUMN IF NOT EXISTS white_king_side_castling BOOLEAN NOT NULL DEFAULT FALSE,
+			ADD COLUMN IF NOT EXISTS white_queen_side_castling BOOLEAN NOT NULL DEFAULT FALSE,
+			ADD COLUMN IF NOT EXISTS black_king_side_castling BOOLEAN NOT NULL DEFAULT FALSE,
+			ADD COLUMN IF NOT EXISTS black_queen_side_castling BOOLEAN NOT NULL DEFAULT FALSE
 	`)
 	if err != nil {
 		return fmt.Errorf("ensure game state columns: %w", err)
@@ -77,9 +81,12 @@ func loadOrCreateGame() error {
 	var currentTurn string
 	var gameMode string
 	var lastMoveValues [4]sql.NullInt64
+	var castlingRights game.CastlingRights
 	err := db.QueryRow(
 		`SELECT id, array_to_json(board)::text, current_turn, game_mode,
-			last_move_from_row, last_move_from_column, last_move_to_row, last_move_to_column
+			last_move_from_row, last_move_from_column, last_move_to_row, last_move_to_column,
+			white_king_side_castling, white_queen_side_castling,
+			black_king_side_castling, black_queen_side_castling
 		FROM games ORDER BY id DESC LIMIT 1`,
 	).Scan(
 		&activeGameID,
@@ -90,12 +97,16 @@ func loadOrCreateGame() error {
 		&lastMoveValues[1],
 		&lastMoveValues[2],
 		&lastMoveValues[3],
+		&castlingRights.WhiteKingSide,
+		&castlingRights.WhiteQueenSide,
+		&castlingRights.BlackKingSide,
+		&castlingRights.BlackQueenSide,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		game.InitializeGame()
 		activeGameMode = "self"
 		board := game.GetBoardForStorageInDatabase()
-		id, err := insertGame(board, string(game.GetCurrentTurn()), activeGameMode)
+		id, err := insertGame(board, string(game.GetCurrentTurn()), activeGameMode, game.GetCastlingRights())
 		if err != nil {
 			return err
 		}
@@ -138,19 +149,23 @@ func loadOrCreateGame() error {
 			return errors.New("saved last move contains invalid coordinates")
 		}
 	}
-	return restoreGame(board, currentTurn, lastMove)
+	return restoreGame(board, currentTurn, lastMove, castlingRights)
 }
 
 func isValidGameMode(mode string) bool {
 	return mode == "self" || mode == "cpu"
 }
 
-func insertGame(board [8][8]string, currentTurn, gameMode string) (int, error) {
+func insertGame(board [8][8]string, currentTurn, gameMode string, castlingRights game.CastlingRights) (int, error) {
 	boardExpression, args := boardArrayExpression(board)
-	args = append(args, currentTurn, gameMode)
+	args = append(args, currentTurn, gameMode,
+		castlingRights.WhiteKingSide, castlingRights.WhiteQueenSide,
+		castlingRights.BlackKingSide, castlingRights.BlackQueenSide)
 
 	query := fmt.Sprintf(
-		"INSERT INTO games (board, current_turn, game_mode) VALUES (%s::text[][], $65, $66) RETURNING id",
+		`INSERT INTO games (board, current_turn, game_mode, white_king_side_castling,
+			white_queen_side_castling, black_king_side_castling, black_queen_side_castling)
+		VALUES (%s::text[][], $65, $66, $67, $68, $69, $70) RETURNING id`,
 		boardExpression,
 	)
 	var id int
@@ -205,7 +220,7 @@ func decodeBoard(boardJSON string) ([8][8]string, error) {
 	return board, nil
 }
 
-func restoreGame(board [8][8]string, currentTurn string, lastMove *game.Move) error {
+func restoreGame(board [8][8]string, currentTurn string, lastMove *game.Move, castlingRights game.CastlingRights) error {
 	game.InitializeGame()
 	for row := 0; row < 8; row++ {
 		for column := 0; column < 8; column++ {
@@ -232,6 +247,7 @@ func restoreGame(board [8][8]string, currentTurn string, lastMove *game.Move) er
 	if lastMove != nil {
 		game.SetLastMove(*lastMove)
 	}
+	game.SetCastlingRights(castlingRights)
 	return nil
 }
 
@@ -285,13 +301,18 @@ func saveActiveBoard(board [8][8]string, currentTurn game.Color) error {
 	}
 	args = append(args, string(currentTurn), activeGameMode, game.GetGameStatus())
 	args = append(args, lastMoveValues[:]...)
+	castlingRights := game.GetCastlingRights()
+	args = append(args, castlingRights.WhiteKingSide, castlingRights.WhiteQueenSide,
+		castlingRights.BlackKingSide, castlingRights.BlackQueenSide)
 	args = append(args, activeGameID)
 
 	query := fmt.Sprintf(
 		`UPDATE games SET board = %s::text[][], current_turn = $65, game_mode = $66,
 			status = $67, last_move_from_row = $68, last_move_from_column = $69,
 			last_move_to_row = $70, last_move_to_column = $71,
-			updated_at = CURRENT_TIMESTAMP WHERE id = $72`,
+			white_king_side_castling = $72, white_queen_side_castling = $73,
+			black_king_side_castling = $74, black_queen_side_castling = $75,
+			updated_at = CURRENT_TIMESTAMP WHERE id = $76`,
 		boardExpression,
 	)
 	result, err := db.Exec(query, args...)
@@ -413,6 +434,7 @@ func MoveHandler(w http.ResponseWriter, r *http.Request) {
 	previousBoard := game.GetBoardForStorageInDatabase()
 	previousTurn := game.GetCurrentTurn()
 	previousLastMove, hadPreviousLastMove := game.GetLastMove()
+	previousCastlingRights := game.GetCastlingRights()
 	if game.GetGameStatus() != "ongoing" {
 		http.Error(w, "game is over", http.StatusConflict)
 		return
@@ -433,7 +455,7 @@ func MoveHandler(w http.ResponseWriter, r *http.Request) {
 		if hadPreviousLastMove {
 			previousMove = &previousLastMove
 		}
-		if restoreErr := restoreGame(previousBoard, string(previousTurn), previousMove); restoreErr != nil {
+		if restoreErr := restoreGame(previousBoard, string(previousTurn), previousMove, previousCastlingRights); restoreErr != nil {
 			log.Printf("restore game after failed save: %v", restoreErr)
 		}
 		log.Printf("save move to postgres: %v", err)
@@ -506,17 +528,18 @@ func NewGameHandler(w http.ResponseWriter, r *http.Request) {
 	previousBoard := game.GetBoardForStorageInDatabase()
 	previousTurn := game.GetCurrentTurn()
 	previousLastMove, hadPreviousLastMove := game.GetLastMove()
+	previousCastlingRights := game.GetCastlingRights()
 	previousMode := activeGameMode
 
 	game.InitializeGame()
 	board := game.GetBoardForStorageInDatabase()
-	id, err := insertGame(board, string(game.GetCurrentTurn()), mode)
+	id, err := insertGame(board, string(game.GetCurrentTurn()), mode, game.GetCastlingRights())
 	if err != nil {
 		var previousMove *game.Move
 		if hadPreviousLastMove {
 			previousMove = &previousLastMove
 		}
-		if restoreErr := restoreGame(previousBoard, string(previousTurn), previousMove); restoreErr != nil {
+		if restoreErr := restoreGame(previousBoard, string(previousTurn), previousMove, previousCastlingRights); restoreErr != nil {
 			log.Printf("restore game after failed new-game request: %v", restoreErr)
 		}
 		activeGameMode = previousMode
@@ -544,6 +567,7 @@ func CPUMoveHandler(w http.ResponseWriter, r *http.Request) {
 	previousBoard := game.GetBoardForStorageInDatabase()
 	previousTurn := game.GetCurrentTurn()
 	previousLastMove, hadPreviousLastMove := game.GetLastMove()
+	previousCastlingRights := game.GetCastlingRights()
 	if _, ok := game.MakeRandomMove(); !ok {
 		http.Error(w, "cpu has no legal moves", http.StatusConflict)
 		return
@@ -555,7 +579,7 @@ func CPUMoveHandler(w http.ResponseWriter, r *http.Request) {
 		if hadPreviousLastMove {
 			previousMove = &previousLastMove
 		}
-		if restoreErr := restoreGame(previousBoard, string(previousTurn), previousMove); restoreErr != nil {
+		if restoreErr := restoreGame(previousBoard, string(previousTurn), previousMove, previousCastlingRights); restoreErr != nil {
 			log.Printf("restore game after failed cpu move save: %v", restoreErr)
 		}
 		log.Printf("save cpu move to postgres: %v", err)

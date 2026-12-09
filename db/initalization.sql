@@ -8,6 +8,10 @@ CREATE TABLE games (
     last_move_from_column INTEGER,
     last_move_to_row INTEGER,
     last_move_to_column INTEGER,
+    white_king_side_castling BOOLEAN NOT NULL DEFAULT FALSE,
+    white_queen_side_castling BOOLEAN NOT NULL DEFAULT FALSE,
+    black_king_side_castling BOOLEAN NOT NULL DEFAULT FALSE,
+    black_queen_side_castling BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

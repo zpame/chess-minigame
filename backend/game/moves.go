@@ -225,9 +225,14 @@ func ValidateKingMove(move Move) bool {
 		return false
 	}
 
+	king := GetPiece(move.FromRow, move.FromColumn)
+	if king != nil && king.Type == King &&
+		absInt(move.ToColumn-move.FromColumn) == 2 {
+		return validateCastlingMove(move, king)
+	}
+
 	rowDifference := absInt(move.ToRow - move.FromRow)
 	columnDifference := absInt(move.ToColumn - move.FromColumn)
-	king := GetPiece(move.FromRow, move.FromColumn)
 	if rowDifference == 0 && columnDifference == 0 ||
 		rowDifference > 1 || columnDifference > 1 ||
 		king == nil || king.Type != King || king.Color != GetCurrentTurn() {
@@ -236,6 +241,68 @@ func ValidateKingMove(move Move) bool {
 
 	SetPiece(move.FromRow, move.FromColumn, nil)
 	isSafe := squareIsNotUnderAttack(move.ToRow, move.ToColumn, king.Color)
+	SetPiece(move.FromRow, move.FromColumn, king)
+	return isSafe
+}
+
+func validateCastlingMove(move Move, king *Piece) bool {
+	if king.Color != GetCurrentTurn() || move.FromColumn != 4 ||
+		move.FromRow != homeRow(king.Color) || move.ToRow != move.FromRow {
+		return false
+	}
+
+	rights := GetCastlingRights()
+	kingSide := move.ToColumn == 6
+	queenSide := move.ToColumn == 2
+	if !kingSide && !queenSide {
+		return false
+	}
+	if king.Color == White && (kingSide && !rights.WhiteKingSide || queenSide && !rights.WhiteQueenSide) ||
+		king.Color == Black && (kingSide && !rights.BlackKingSide || queenSide && !rights.BlackQueenSide) {
+		return false
+	}
+
+	rookColumn := 0
+	if kingSide {
+		rookColumn = 7
+	}
+	rook := GetPiece(move.FromRow, rookColumn)
+	if rook == nil || rook.Type != Rook || rook.Color != king.Color {
+		return false
+	}
+
+	if kingSide {
+		if !IsSquareEmpty(move.FromRow, 5) || !IsSquareEmpty(move.FromRow, 6) {
+			return false
+		}
+	} else if !IsSquareEmpty(move.FromRow, 1) ||
+		!IsSquareEmpty(move.FromRow, 2) || !IsSquareEmpty(move.FromRow, 3) {
+		return false
+	}
+
+	transitColumn := 3
+	if kingSide {
+		transitColumn = 5
+	}
+	return squareIsNotUnderAttack(move.FromRow, move.FromColumn, king.Color) &&
+		kingCanPassThrough(move, king, transitColumn) &&
+		kingCanPassThrough(move, king, move.ToColumn)
+}
+
+func homeRow(color Color) int {
+	if color == White {
+		return 7
+	}
+	return 0
+}
+
+func kingCanPassThrough(move Move, king *Piece, column int) bool {
+	row := move.FromRow
+	destination := GetPiece(row, column)
+	SetPiece(move.FromRow, move.FromColumn, nil)
+	SetPiece(row, column, king)
+	isSafe := squareIsNotUnderAttack(row, column, king.Color)
+	SetPiece(row, column, destination)
 	SetPiece(move.FromRow, move.FromColumn, king)
 	return isSafe
 }
@@ -280,6 +347,7 @@ func MovePiece(move Move) bool {
 	}
 
 	piece := GetPiece(move.FromRow, move.FromColumn)
+	capturedPiece := GetPiece(move.ToRow, move.ToColumn)
 
 	if piece.Type == Pawn && move.FromColumn != move.ToColumn && IsSquareEmpty(move.ToRow, move.ToColumn) {
 		SetPiece(move.FromRow, move.ToColumn, nil)
@@ -287,6 +355,17 @@ func MovePiece(move Move) bool {
 	SetPiece(move.ToRow, move.ToColumn, piece)
 
 	SetPiece(move.FromRow, move.FromColumn, nil)
+	if piece.Type == King && absInt(move.ToColumn-move.FromColumn) == 2 {
+		rookFromColumn := 0
+		rookToColumn := 3
+		if move.ToColumn > move.FromColumn {
+			rookFromColumn = 7
+			rookToColumn = 5
+		}
+		SetPiece(move.FromRow, rookToColumn, GetPiece(move.FromRow, rookFromColumn))
+		SetPiece(move.FromRow, rookFromColumn, nil)
+	}
+	updateCastlingRights(move, piece, capturedPiece)
 	if piece.Type == Pawn && (move.ToRow == 0 || move.ToRow == 7) {
 		promotion := move.Promotion
 		if promotion == "" {
@@ -298,6 +377,45 @@ func MovePiece(move Move) bool {
 	ChangeTurn()
 
 	return true
+}
+
+func updateCastlingRights(move Move, piece, capturedPiece *Piece) {
+	rights := GetCastlingRights()
+	if piece.Type == King {
+		if piece.Color == White {
+			rights.WhiteKingSide = false
+			rights.WhiteQueenSide = false
+		} else {
+			rights.BlackKingSide = false
+			rights.BlackQueenSide = false
+		}
+	}
+	if piece.Type == Rook {
+		revokeRookCastlingRight(&rights, piece.Color, move.FromRow, move.FromColumn)
+	}
+	if capturedPiece != nil && capturedPiece.Type == Rook {
+		revokeRookCastlingRight(&rights, capturedPiece.Color, move.ToRow, move.ToColumn)
+	}
+	SetCastlingRights(rights)
+}
+
+func revokeRookCastlingRight(rights *CastlingRights, color Color, row, column int) {
+	if row != homeRow(color) {
+		return
+	}
+	if color == White {
+		if column == 0 {
+			rights.WhiteQueenSide = false
+		} else if column == 7 {
+			rights.WhiteKingSide = false
+		}
+	} else if color == Black {
+		if column == 0 {
+			rights.BlackQueenSide = false
+		} else if column == 7 {
+			rights.BlackKingSide = false
+		}
+	}
 }
 
 func MakeRandomMove() (Move, bool) {

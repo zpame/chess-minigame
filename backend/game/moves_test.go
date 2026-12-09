@@ -425,3 +425,170 @@ func TestPawnPromotionDefaultsToQueenAndRejectsKing(t *testing.T) {
 		t.Fatal("pawn promotion did not default to queen")
 	}
 }
+
+func TestCastlingMovesKingAndRook(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		toColumn       int
+		rookFromColumn int
+		rookToColumn   int
+	}{
+		{name: "king side", toColumn: 6, rookFromColumn: 7, rookToColumn: 5},
+		{name: "queen side", toColumn: 2, rookFromColumn: 0, rookToColumn: 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			setupWhiteCastle()
+			move := Move{FromRow: 7, FromColumn: 4, ToRow: 7, ToColumn: test.toColumn}
+			if !ValidateMove(move) || !MovePiece(move) {
+				t.Fatal("valid castle was rejected")
+			}
+			if piece := GetPiece(7, test.toColumn); piece == nil || piece.Type != King {
+				t.Fatal("king did not move to the castling destination")
+			}
+			if piece := GetPiece(7, test.rookToColumn); piece == nil || piece.Type != Rook {
+				t.Fatal("rook did not move next to the king")
+			}
+			if GetPiece(7, test.rookFromColumn) != nil {
+				t.Fatal("rook's original square was not cleared")
+			}
+			rights := GetCastlingRights()
+			if rights.WhiteKingSide || rights.WhiteQueenSide {
+				t.Fatal("castling rights remained after the king castled")
+			}
+		})
+	}
+}
+
+func TestBlackCanCastleKingSide(t *testing.T) {
+	InitializeGame()
+	board = [8][8]*Piece{}
+	SetPiece(0, 4, &Piece{Type: King, Color: Black})
+	SetPiece(0, 7, &Piece{Type: Rook, Color: Black})
+	ChangeTurn()
+
+	if !MovePiece(Move{FromRow: 0, FromColumn: 4, ToRow: 0, ToColumn: 6}) {
+		t.Fatal("valid black castle was rejected")
+	}
+	if piece := GetPiece(0, 6); piece == nil || piece.Type != King || piece.Color != Black {
+		t.Fatal("black king did not move to the castling destination")
+	}
+	if piece := GetPiece(0, 5); piece == nil || piece.Type != Rook || piece.Color != Black {
+		t.Fatal("black rook did not move next to the king")
+	}
+	if rights := GetCastlingRights(); rights.BlackKingSide || rights.BlackQueenSide {
+		t.Fatal("black castling rights remained after the king castled")
+	}
+}
+
+func TestCastlingRejectsBlockedOrAttackedSquares(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func()
+	}{
+		{
+			name: "blocked path",
+			setup: func() {
+				SetPiece(7, 5, &Piece{Type: Knight, Color: White})
+			},
+		},
+		{
+			name: "king starts in check",
+			setup: func() {
+				SetPiece(0, 4, &Piece{Type: Rook, Color: Black})
+			},
+		},
+		{
+			name: "king crosses attacked square",
+			setup: func() {
+				SetPiece(0, 5, &Piece{Type: Rook, Color: Black})
+			},
+		},
+		{
+			name: "king ends on attacked square",
+			setup: func() {
+				SetPiece(0, 6, &Piece{Type: Rook, Color: Black})
+			},
+		},
+		{
+			name: "rook is missing",
+			setup: func() {
+				SetPiece(7, 7, nil)
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			setupWhiteCastle()
+			test.setup()
+			if ValidateMove(Move{FromRow: 7, FromColumn: 4, ToRow: 7, ToColumn: 6}) {
+				t.Fatal("invalid castle was accepted")
+			}
+		})
+	}
+}
+
+func TestCastlingRightsAreRevokedWhenKingOrRookMoves(t *testing.T) {
+	tests := []struct {
+		name     string
+		fromRow  int
+		fromCol  int
+		toRow    int
+		toCol    int
+		returnTo Move
+	}{
+		{
+			name:     "king returns to starting square",
+			fromRow:  7,
+			fromCol:  4,
+			toRow:    6,
+			toCol:    4,
+			returnTo: Move{FromRow: 6, FromColumn: 4, ToRow: 7, ToColumn: 4},
+		},
+		{
+			name:     "rook returns to starting square",
+			fromRow:  7,
+			fromCol:  7,
+			toRow:    6,
+			toCol:    7,
+			returnTo: Move{FromRow: 6, FromColumn: 7, ToRow: 7, ToColumn: 7},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			setupWhiteCastle()
+			if !MovePiece(Move{FromRow: test.fromRow, FromColumn: test.fromCol, ToRow: test.toRow, ToColumn: test.toCol}) {
+				t.Fatal("first move was rejected")
+			}
+			ChangeTurn()
+			if !MovePiece(test.returnTo) {
+				t.Fatal("return move was rejected")
+			}
+			ChangeTurn()
+			if ValidateMove(Move{FromRow: 7, FromColumn: 4, ToRow: 7, ToColumn: 6}) {
+				t.Fatal("castling was allowed after the king or rook returned")
+			}
+		})
+	}
+}
+
+func TestCapturingRookRevokesItsCastlingRight(t *testing.T) {
+	setupWhiteCastle()
+	SetPiece(6, 6, &Piece{Type: Bishop, Color: Black})
+	ChangeTurn()
+	if !MovePiece(Move{FromRow: 6, FromColumn: 6, ToRow: 7, ToColumn: 7}) {
+		t.Fatal("capture of the corner rook was rejected")
+	}
+	if ValidateMove(Move{FromRow: 7, FromColumn: 4, ToRow: 7, ToColumn: 6}) {
+		t.Fatal("castling remained available after its rook was captured")
+	}
+}
+
+func setupWhiteCastle() {
+	InitializeGame()
+	board = [8][8]*Piece{}
+	SetPiece(7, 4, &Piece{Type: King, Color: White})
+	SetPiece(7, 0, &Piece{Type: Rook, Color: White})
+	SetPiece(7, 7, &Piece{Type: Rook, Color: White})
+}
