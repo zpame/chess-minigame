@@ -21,6 +21,9 @@ func ValidateMove(move Move) bool {
 	}
 
 	piece := GetPiece(move.FromRow, move.FromColumn)
+	if piece.Color != GetCurrentTurn() {
+		return false
+	}
 
 	// Check if the destination contains a piece.
 	if !IsSquareEmpty(move.ToRow, move.ToColumn) {
@@ -64,11 +67,11 @@ func ValidatePawnMove(move Move, piece *Piece) bool {
 	if piece.Color == White {
 		direction = -1
 		startingRow = 6
-	}
-
-	if piece.Color == Black {
+	} else if piece.Color == Black {
 		direction = 1
 		startingRow = 1
+	} else {
+		return false
 	}
 
 	rowDifference := move.ToRow - move.FromRow
@@ -198,6 +201,7 @@ func MovePiece(move Move) bool {
 	SetPiece(move.ToRow, move.ToColumn, piece)
 
 	SetPiece(move.FromRow, move.FromColumn, nil)
+	ChangeTurn()
 
 	return true
 }

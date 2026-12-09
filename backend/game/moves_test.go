@@ -72,6 +72,7 @@ func TestValidatePieceMoves(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			InitializeGame()
 			board = [8][8]*Piece{}
 			SetPiece(test.move.FromRow, test.move.FromColumn, &Piece{Type: test.piece, Color: White})
 			for _, blocker := range test.blockers {
@@ -82,5 +83,37 @@ func TestValidatePieceMoves(t *testing.T) {
 				t.Errorf("ValidateMove() = %t, want %t", got, test.want)
 			}
 		})
+	}
+}
+
+func TestMovePieceTurnHandling(t *testing.T) {
+	InitializeGame()
+	SetPiece(1, 1, &Piece{Type: Knight, Color: Black})
+
+	blackMove := Move{FromRow: 1, FromColumn: 1, ToRow: 3, ToColumn: 2}
+	if ValidateMove(blackMove) {
+		t.Fatal("ValidateMove() accepted a move from the player whose turn it is not")
+	}
+	if MovePiece(blackMove) {
+		t.Fatal("MovePiece() accepted a move from the player whose turn it is not")
+	}
+	if GetCurrentTurn() != White {
+		t.Fatalf("GetCurrentTurn() = %q after invalid move, want %q", GetCurrentTurn(), White)
+	}
+
+	SetPiece(4, 4, &Piece{Type: Knight, Color: White})
+	whiteMove := Move{FromRow: 4, FromColumn: 4, ToRow: 2, ToColumn: 5}
+	if !MovePiece(whiteMove) {
+		t.Fatal("MovePiece() rejected a valid move for the current player")
+	}
+	if GetCurrentTurn() != Black {
+		t.Fatalf("GetCurrentTurn() = %q after white move, want %q", GetCurrentTurn(), Black)
+	}
+
+	if !MovePiece(blackMove) {
+		t.Fatal("MovePiece() rejected a valid move for the next player")
+	}
+	if GetCurrentTurn() != White {
+		t.Fatalf("GetCurrentTurn() = %q after black move, want %q", GetCurrentTurn(), White)
 	}
 }
